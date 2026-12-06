@@ -39,6 +39,7 @@ py-modules = [
     "firmware_logic",
     "history_store",
     "grok_usage",
+    "local_config",
     "local_display_service",
     "opencode_token_analyzer",
     "pricing_config",

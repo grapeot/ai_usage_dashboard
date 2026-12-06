@@ -10,7 +10,11 @@ Updated: 2026-11-16 (Hydrogen and local-provider pricing identity);
  2026-09-24: OpenRouter Qwen3.8 27B rates, ollama-cloud / llamacpp / mtplx and
   zai/glm-5.3-flash gaps closed from a 30-day usage audit
 """
+from functools import cache
+import os
 import re
+
+from local_config import env_file_values
 # model name -> official price ($/M tokens)
 MODEL_PRICING = {
     # GPT-5.6 promotional pricing (at least through 2026-11-21); long context >272K doubles input.
@@ -78,6 +82,8 @@ MODEL_PRICING = {
     "glm-5.3": {"input": 1.4, "cached": 0.26, "output": 4.4},
     # GLM-5.3-Flash 50% promo ended 2026-09-09; use list prices.
     "glm-5.3-flash": {"input": 0.15, "cached": 0.03, "output": 0.5},
+    # https://ollama.com/library/glm-5.4 and https://docs.z.ai/guides/overview/pricing
+    "glm-5.4": {"input": 1.4, "cached": 0.26, "output": 4.4},
     "glm-5": {"input": 1.0, "cached": 0.2, "output": 3.2},
     "glm-5-turbo": {"input": 1.2, "cached": 0.24, "output": 4.0},
     "glm-5-code": {"input": 1.2, "cached": 0.3, "output": 5.0},
@@ -208,18 +214,43 @@ MODEL_ALIASES = {
     "zai/glm-5.3": "glm-5.3",
     "zai/glm-5.2": "glm-5.2",
     "zai/glm-5.3-flash": "glm-5.3-flash",
+    "zai/glm-5.4": "glm-5.4",
+    "glm-5.4:cloud": "glm-5.4",
 }
 
 Pricing = dict[str, float]
 
 
 LOCAL_PROVIDERS = frozenset({"lmstudio", "llamacpp", "mtplx", "qwen38"})
+LOCAL_PROVIDERS_ENV = "AI_USAGE_LOCAL_PROVIDERS"
+
+
+@cache
+def _local_provider_file_value() -> str:
+    # Read once per process; pricing runs on every usage record.
+    return dict(env_file_values()).get(LOCAL_PROVIDERS_ENV, "")
+
+
+@cache
+def _configured_local_providers(value: str) -> frozenset[str]:
+    return frozenset(part for item in value.split(",") if (part := item.strip().lower()))
+
+
+def _is_local_provider(provider: str) -> bool:
+    if not provider:
+        return False
+    if provider in LOCAL_PROVIDERS:
+        return True
+    value = os.environ.get(LOCAL_PROVIDERS_ENV)
+    if value is None:
+        value = _local_provider_file_value()
+    return provider in _configured_local_providers(value)
 
 
 def pricing_model_id(provider_id: str, model_id: str) -> str:
     """Keep local routing identity when reducing usage to per-model totals."""
     provider = (provider_id or "").lower().strip()
-    if provider in LOCAL_PROVIDERS and not model_id.lower().startswith(provider + "/"):
+    if _is_local_provider(provider) and not model_id.lower().startswith(provider + "/"):
         return f"{provider}/{model_id}"
     return model_id
 
@@ -230,7 +261,8 @@ def get_pricing(model_id: str, provider_id: str = "") -> Pricing | None:
     if not model_lower:
         return None
     # Routing identity takes precedence over a recognized hosted model name.
-    if model_lower.partition("/")[0] in LOCAL_PROVIDERS:
+    prefix, separator, _ = model_lower.partition("/")
+    if separator and _is_local_provider(prefix):
         return MODEL_PRICING["local-free"].copy()
     # Strip common provider prefixes from OpenRouter / OpenCode-style ids.
     # ollama-cloud serves third-party models (Z.ai, DeepSeek, ...) at their

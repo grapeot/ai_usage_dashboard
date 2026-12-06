@@ -38,6 +38,13 @@ def test_unknown_or_unspecified_prices_are_not_free_usage():
     assert plan_sources.price_record('cursor', record(source='cursor')) is None
 
 
+def test_ollama_glm54_costs_uncached_cached_and_output_tokens():
+    r = record(billing='ollama-cloud', model='glm-5.4:cloud', input_non_cached=2_000_000,
+               input_cached=3_000_000, output=500_000)
+    assert plan_sources.route_plan(r, {}) == 'ollama'
+    assert plan_sources.price_record('ollama', r) == pytest.approx(5.78)
+
+
 def test_cursor_paid_overage_does_not_consume_included_plan():
     assert plan_sources.route_plan(record(source='cursor', billing='cursor', plan_included=False), {}) is None
     assert plan_sources.route_plan(record(source='cursor', billing='cursor', plan_included=None), {}) is None

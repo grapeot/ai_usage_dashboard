@@ -769,8 +769,10 @@ def test_load_opencode_honors_env_opencode_skill_path(monkeypatch, tmp_path):
 @pytest.mark.parametrize('provider, model, pricing_key', [
     ('openai', 'gpt-5.4', 'gpt-5.4'),
     ('qwen38', 'qwen3.8-27b', 'qwen38/qwen3.8-27b'),
+    ('lab-mlx', 'glm_5.3_flash', 'lab-mlx/glm_5.3_flash'),
 ])
 def test_load_opencode_detailed_uses_skill_and_counts_reasoning_as_output(monkeypatch, provider, model, pricing_key):
+    monkeypatch.setenv('AI_USAGE_LOCAL_PROVIDERS', 'lab-mlx')
     ts = date_to_epoch_ms(date(2026, 3, 20)) + 12 * 60 * 60 * 1000
 
     def fake_iter(since_ms=None, until_ms=None, **kw):
