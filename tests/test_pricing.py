@@ -25,6 +25,13 @@ def test_configured_local_provider_overrides_model_price_without_affecting_cloud
     assert get_pricing('lab-server/glm-5.3-flash') is None
 
 
+def test_local_glm53_flash_uses_api_equivalent_rate(monkeypatch):
+    monkeypatch.setenv('AI_USAGE_LOCAL_PROVIDERS', 'lab-server')
+    for pricing in (get_pricing('lab-server/glm_5.3_flash'), get_pricing('glm_5.3_flash', 'lab-server')):
+        assert calc_cost_from_parts(pricing, input_non_cached=2_000_000,
+                                    input_cached=3_000_000, output=500_000) == pytest.approx(0.64)
+
+
 class TestGetPricing:
     def test_direct_match(self):
         # GPT-5.6 promotional pricing (audit 2026-09-15).
