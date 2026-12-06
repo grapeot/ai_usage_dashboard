@@ -25,6 +25,7 @@ OLLAMA_PRICE_URL = 'https://ollama.com/pricing'
 OLLAMA_PRICES = {
     'deepseek-v4.1-flash': (0.30, 0.006, 1.20),
     'deepseek-v4-pro': (1.32, 0.044, 3.96),
+    'glm-5.4': (1.40, 0.26, 4.40),  # Verified 2026-12-06 on the provider's model page.
     'glm-5.3': (1.40, 0.26, 4.40),
     'glm-5.3-flash': (0.15, 0.03, 0.50),
     'glm-5.2': (1.40, 0.26, 4.40),

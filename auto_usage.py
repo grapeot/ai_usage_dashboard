@@ -32,6 +32,7 @@ import grok_usage as _grok_usage
 import history_store
 import quota_capture
 from pricing_config import get_pricing, calc_cost_from_parts, pricing_model_id
+from local_config import env_file_values
 
 plt.rcParams['axes.unicode_minus'] = False
 
@@ -240,14 +241,7 @@ def classify_dsh_bucket(model_id: str) -> str:
     return classify_model_bucket(provider, model, include_glm=False)
 
 def _env_file_values():
-    env_path = os.path.join(SCRIPT_DIR, '.env')
-    if os.path.exists(env_path):
-        with open(env_path) as f:
-            for line in f:
-                line = line.strip()
-                if line and not line.startswith('#') and '=' in line:
-                    key, value = line.split('=', 1)
-                    yield key, value
+    return env_file_values(Path(SCRIPT_DIR) / '.env')
 
 
 def load_env():

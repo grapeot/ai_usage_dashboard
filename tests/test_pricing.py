@@ -6,7 +6,23 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+import pricing_config
 from pricing_config import get_pricing, calc_cost, calc_cost_from_parts
+
+
+@pytest.mark.parametrize('model', ['glm-5.4', 'glm-5.4:cloud', 'ollama-cloud/glm-5.4:cloud'])
+def test_glm54_cloud_reference_price(model):
+    assert get_pricing(model) == {'input': 1.40, 'cached': 0.26, 'output': 4.40}
+
+
+def test_configured_local_provider_overrides_model_price_without_affecting_cloud(monkeypatch):
+    monkeypatch.delenv('AI_USAGE_LOCAL_PROVIDERS', raising=False)
+    monkeypatch.setattr(pricing_config, '_local_provider_file_value', lambda: ' Lab-Server , test-box ')
+    assert get_pricing('glm-5.3-flash', ' Lab-Server ') == get_pricing('local-free')
+    assert get_pricing('lab-server/glm-5.3-flash') == get_pricing('local-free')
+    assert get_pricing('glm-5.3-flash', 'ollama-cloud')['input'] == 0.15
+    monkeypatch.setenv('AI_USAGE_LOCAL_PROVIDERS', '')
+    assert get_pricing('lab-server/glm-5.3-flash') is None
 
 
 class TestGetPricing:
