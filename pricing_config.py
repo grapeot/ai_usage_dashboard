@@ -80,7 +80,7 @@ MODEL_PRICING = {
     "glm-5.2": {"input": 1.4, "cached": 0.26, "output": 4.4},
     # Z.ai API pricing (Aug 18, 2026): unchanged from GLM-5.2.
     "glm-5.3": {"input": 1.4, "cached": 0.26, "output": 4.4},
-    # GLM-5.3-Flash 50% promo ended 2026-09-09; use list prices.
+    # GLM-5.3-Flash list rates: https://docs.z.ai/guides/overview/pricing
     "glm-5.3-flash": {"input": 0.15, "cached": 0.03, "output": 0.5},
     # https://ollama.com/library/glm-5.4 and https://docs.z.ai/guides/overview/pricing
     "glm-5.4": {"input": 1.4, "cached": 0.26, "output": 4.4},
@@ -223,6 +223,9 @@ Pricing = dict[str, float]
 
 LOCAL_PROVIDERS = frozenset({"lmstudio", "llamacpp", "mtplx", "qwen38"})
 LOCAL_PROVIDERS_ENV = "AI_USAGE_LOCAL_PROVIDERS"
+# Exact runtime IDs with a published API equivalent. Keep the local route in
+# usage breakdowns, but use the hosted reference rate in estimated cost.
+LOCAL_API_EQUIVALENTS = {"glm_5.3_flash": "glm-5.3-flash"}
 
 
 @cache
@@ -260,9 +263,13 @@ def get_pricing(model_id: str, provider_id: str = "") -> Pricing | None:
     model_lower = pricing_model_id(provider_id, model_id or "").lower().strip()
     if not model_lower:
         return None
-    # Routing identity takes precedence over a recognized hosted model name.
-    prefix, separator, _ = model_lower.partition("/")
-    if separator and _is_local_provider(prefix):
+    prefix, separator, model = model_lower.partition("/")
+    is_local = separator and _is_local_provider(prefix)
+    if not separator or is_local:
+        equivalent = LOCAL_API_EQUIVALENTS.get(model if is_local else model_lower)
+        if equivalent:
+            return MODEL_PRICING[equivalent].copy()
+    if is_local:
         return MODEL_PRICING["local-free"].copy()
     # Strip common provider prefixes from OpenRouter / OpenCode-style ids.
     # ollama-cloud serves third-party models (Z.ai, DeepSeek, ...) at their
