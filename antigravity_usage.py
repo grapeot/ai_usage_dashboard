@@ -15,6 +15,7 @@ import sqlite3
 import subprocess
 import sys
 from collections import defaultdict
+from contextlib import closing
 from datetime import date, datetime
 from typing import Callable, TypedDict
 
@@ -573,7 +574,7 @@ def _read_varint(data: bytes, offset: int) -> tuple[int, int] | None:
     return None
 
 
-def timestamp_ms_from_step_metadata(blob: bytes) -> int | None:
+def timestamp_ms_from_step_metadata(blob: bytes | None) -> int | None:
     """Read the leading protobuf timestamp from an Antigravity step metadata blob.
 
     Newer Language Server usage payloads omit createdAt. The conversation DB
@@ -776,6 +777,100 @@ def scan_conversation_databases(
     return discovered
 
 
+def _protobuf_fields(data: bytes) -> dict[int, list[int | bytes]]:
+    """Read protobuf wire fields without interpreting unrelated payloads."""
+    fields: dict[int, list[int | bytes]] = defaultdict(list)
+    offset = 0
+
+    def varint() -> int:
+        nonlocal offset
+        parsed = _read_varint(data, offset)
+        if parsed is None:
+            raise ValueError('invalid protobuf varint')
+        value, offset = parsed
+        return value
+
+    while offset < len(data):
+        tag = varint()
+        field, kind = tag >> 3, tag & 7
+        if not field:
+            raise ValueError('invalid protobuf field')
+        if kind == 0:
+            fields[field].append(varint())
+        elif kind in (1, 2, 5):
+            size = {1: 8, 5: 4}[kind] if kind != 2 else varint()
+            end = offset + size
+            if end > len(data):
+                raise ValueError('truncated protobuf field')
+            if kind == 2:
+                fields[field].append(data[offset:end])
+            offset = end
+        else:
+            raise ValueError('unsupported protobuf wire type')
+    return fields
+
+
+def _cli_usage_row(data: bytes) -> list[dict]:
+    """Decode GeneratorMetadata.chat_model.retry_infos[].usage (not the summary)."""
+    chat = _protobuf_fields(_protobuf_fields(data)[1][-1])
+    model = chat[19][-1].decode('utf-8')  # response_model
+    if not model:
+        raise ValueError('missing response model')
+    entries = []
+    for retry in chat[17]:
+        usage = _protobuf_fields(_protobuf_fields(retry)[2][-1])
+        counters = {
+            name: usage.get(field, [0])[-1]
+            for field, name in ((2, 'input'), (3, 'output'), (4, 'cache_write'),
+                                (5, 'cache_read'), (9, 'thinking'))
+        }
+        if not all(isinstance(count, int) and 0 <= count < 2**63 for count in counters.values()):
+            raise ValueError('invalid token counter')
+        if any(counters.values()):
+            response_id = usage[11][-1].decode('utf-8')  # response_id, not message_id
+            if not response_id:
+                raise ValueError('missing response ID')
+            entries.append({'model': model, 'response_id': response_id, **counters})
+    return entries
+
+
+def _read_cli_conversation(path: str, wanted: set[int]) -> tuple[list[dict], set[int]]:
+    """Read committed usage with a provable response-to-step timestamp join."""
+    entries: list[dict] = []
+    resolved: set[int] = set()
+    try:
+        with closing(_connect_readonly(path)) as connection:
+            timestamps: dict[str, int] = {}
+            for (blob,) in connection.execute('SELECT metadata FROM steps ORDER BY idx'):
+                timestamp = timestamp_ms_from_step_metadata(blob)
+                if timestamp is None:
+                    continue
+                try:
+                    # CascadeStepMetadata.generator_response_id
+                    response_id = _protobuf_fields(blob)[35][-1].decode('utf-8')
+                except (ValueError, TypeError, AttributeError, IndexError):
+                    continue
+                timestamps.setdefault(response_id, timestamp)
+
+            session_id = os.path.splitext(os.path.basename(path))[0]
+            for index, blob in connection.execute('SELECT idx, data FROM gen_metadata'):
+                if index not in wanted:
+                    continue
+                try:
+                    row = _cli_usage_row(blob)
+                    for entry in row:
+                        entry.update(timestamp=timestamps[entry['response_id']],
+                                     session_id=session_id, gen_idx=index)
+                except (KeyError, ValueError, TypeError, AttributeError, IndexError):
+                    continue  # leave this index eligible for RPC or a later refresh
+                if row:
+                    entries.extend(row)
+                    resolved.add(index)
+    except sqlite3.Error:
+        pass  # a CLI process may be starting or closing this database
+    return entries, resolved
+
+
 def load_usage(
     *,
     load_cached: Callable[[], list[dict]],
@@ -801,6 +896,19 @@ def load_usage(
     }
     sync_metadata = load_sync()
     sync_metadata_updated = False
+    cached_indices: dict[str, set[int]] = defaultdict(set)
+    for entry in cached:
+        if entry.get('session_id') and isinstance(entry.get('gen_idx'), int) and get_entry_date(entry):
+            cached_indices[entry['session_id']].add(entry['gen_idx'])
+
+    def append_entry(entry: dict) -> None:
+        response_id = entry.get('response_id')
+        if response_id and response_id in seen_response_ids:
+            return
+        if response_id:
+            seen_response_ids.add(response_id)
+        all_entries.append(entry)
+
     discovered = scan_conversation_databases(conversation_dirs)
     to_query = {
         cascade_id
@@ -811,6 +919,7 @@ def load_usage(
     }
 
     connections = discover()
+    live_ids = set()
     if connections:
         for summary in fetch(connections):
             cascade_id = (
@@ -819,9 +928,36 @@ def load_usage(
                 or summary.get('id')
             )
             if cascade_id:
-                to_query.add(cascade_id)
+                live_ids.add(cascade_id)
 
-        for cascade_id in sorted(to_query):
+    # The desktop LS typically cannot resolve CLI-only sessions after their
+    # process exits. Read those databases directly before trying unrelated LSs.
+    for directory in conversation_dirs:
+        if os.path.basename(os.path.dirname(os.path.normpath(directory))) != 'antigravity-cli':
+            continue
+        for cascade_id in sorted(discovered.keys() - live_ids):
+            path = os.path.join(directory, f'{cascade_id}.db')
+            if not os.path.isfile(path):
+                continue
+            # A sync marker alone does not prove the tokens were cached (e.g.
+            # a cache was cleared, or a previous RPC returned no usable usage).
+            synced = set(sync_metadata.get(cascade_id, [])) & cached_indices[cascade_id]
+            pending = discovered[cascade_id] - synced
+            if not pending:
+                continue
+            entries, resolved = _read_cli_conversation(path, pending)
+            if not resolved:
+                continue
+            for entry in entries:
+                append_entry(entry)
+            synced.update(resolved)
+            sync_metadata[cascade_id] = sorted(synced)
+            sync_metadata_updated = True
+            if discovered[cascade_id].issubset(synced):
+                to_query.discard(cascade_id)
+
+    if connections:
+        for cascade_id in sorted(to_query | live_ids):
             for connection in connections:
                 response = rpc_call(
                     connection,
@@ -831,23 +967,9 @@ def load_usage(
                 if not response:
                     continue
                 for entry in parse_usage(response, cascade_id):
-                    response_id = entry.get('response_id')
-                    if response_id and response_id in seen_response_ids:
-                        continue
-                    if response_id:
-                        seen_response_ids.add(response_id)
-                    all_entries.append({
-                        'model': entry['model'],
-                        'timestamp': entry.get('timestamp_ms'),
-                        'input': entry['input'],
-                        'output': entry['output'],
-                        'cache_read': entry['cache_read'],
-                        'cache_write': entry['cache_write'],
-                        'thinking': entry['thinking'],
-                        'response_id': entry.get('response_id'),
-                        'session_id': entry.get('session_id'),
-                        'gen_idx': entry.get('gen_idx'),
-                    })
+                    normalized = dict(entry)
+                    normalized['timestamp'] = normalized.pop('timestamp_ms', None)
+                    append_entry(normalized)
                 metadata = response.get('generatorMetadata', [])
                 if isinstance(metadata, list):
                     sync_metadata[cascade_id] = list(range(len(metadata)))

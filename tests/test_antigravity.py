@@ -704,6 +704,7 @@ class TestLoadAntigravity:
 
     def test_no_connections_returns_empty(self):
         with patch('auto_usage._discover_antigravity_connections', return_value=[]), \
+             patch('antigravity_usage.scan_conversation_databases', return_value={}), \
              patch('auto_usage._load_antigravity_cache', return_value=[]), \
              patch('auto_usage._save_antigravity_cache'):
             result = load_antigravity()
@@ -726,10 +727,12 @@ class TestLoadAntigravity:
             ]
         }
         with patch('auto_usage._discover_antigravity_connections', return_value=[conn]), \
+             patch('antigravity_usage.scan_conversation_databases', return_value={}), \
              patch('auto_usage.fetch_antigravity_trajectories', return_value=trajectories), \
              patch('auto_usage._antigravity_rpc', return_value=usage_resp), \
              patch('auto_usage._load_antigravity_cache', return_value=[]), \
-             patch('auto_usage._save_antigravity_cache'):
+             patch('auto_usage._save_antigravity_cache'), \
+             patch('auto_usage._save_antigravity_sync_metadata'):
             result = load_antigravity()
         # 1000 + 200 + 5000 = 6200 tokens on that date
         assert result['gemini'] != {}
@@ -752,10 +755,12 @@ class TestLoadAntigravity:
             ]
         }
         with patch('auto_usage._discover_antigravity_connections', return_value=[conn]), \
+             patch('antigravity_usage.scan_conversation_databases', return_value={}), \
              patch('auto_usage.fetch_antigravity_trajectories', return_value=trajectories), \
              patch('auto_usage._antigravity_rpc', return_value=usage_resp), \
              patch('auto_usage._load_antigravity_cache', return_value=[]), \
-             patch('auto_usage._save_antigravity_cache'):
+             patch('auto_usage._save_antigravity_cache'), \
+             patch('auto_usage._save_antigravity_sync_metadata'):
             result = load_antigravity()
         # deduped: only counted once
         total = sum(result['gemini'].values())
@@ -770,6 +775,7 @@ class TestLoadAntigravity:
              "session_id": "old-session"},
         ]
         with patch('auto_usage._discover_antigravity_connections', return_value=[]), \
+             patch('antigravity_usage.scan_conversation_databases', return_value={}), \
              patch('auto_usage._load_antigravity_cache', return_value=cached), \
              patch('auto_usage._save_antigravity_cache'):
             result = load_antigravity()
@@ -800,10 +806,12 @@ class TestLoadAntigravity:
             ]
         }
         with patch('auto_usage._discover_antigravity_connections', return_value=[conn]), \
+             patch('antigravity_usage.scan_conversation_databases', return_value={}), \
              patch('auto_usage.fetch_antigravity_trajectories', return_value=trajectories), \
              patch('auto_usage._antigravity_rpc', return_value=usage_resp), \
              patch('auto_usage._load_antigravity_cache', return_value=cached), \
-             patch('auto_usage._save_antigravity_cache') as mock_save:
+             patch('auto_usage._save_antigravity_cache') as mock_save, \
+             patch('auto_usage._save_antigravity_sync_metadata'):
             result = load_antigravity()
         # shared-id deduped (1000 counted once), new-id added (2000)
         total = sum(result['gemini'].values())
@@ -1307,6 +1315,52 @@ class TestArgonTimestampBackfill:
         }]
         assert backfill_missing_timestamps(entries, [str(tmp_path)]) == 0
         assert entries[0]['timestamp'] == 1711447200000
+
+
+@pytest.mark.parametrize('desktop_running', [True, False])
+def test_cli_usage_survives_missing_language_server(tmp_path, desktop_running):
+    from datetime import date
+
+    import antigravity_usage as ag
+
+    # Synthetic GeneratorMetadata: chat model -> retry -> usage. The step
+    # metadata associates the response with a timestamp when usage omits it.
+    def varint(value):
+        data = bytearray()
+        while value >= 128:
+            data.append((value & 127) | 128)
+            value >>= 7
+        return bytes(data + bytes([value]))
+
+    def message(field, payload):
+        return varint(field << 3 | 2) + varint(len(payload)) + payload
+
+    usage = b'\x10\x64\x18\x14\x28\x32\x48\x05' + message(11, b'fake-response-id')
+    data = message(1, message(17, message(2, usage)) + message(19, b'gemini-4-hydrogen'))
+    directory = tmp_path / 'antigravity-cli' / 'conversations'
+    directory.mkdir(parents=True)
+    with sqlite3.connect(directory / 'fake-session.db') as db:
+        db.execute('CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB)')
+        db.execute('INSERT INTO gen_metadata VALUES (0, ?)', (data,))
+        db.execute('CREATE TABLE steps (idx INTEGER PRIMARY KEY, metadata BLOB)')
+        step = bytes.fromhex('0a0b08b0ddbad60610c0a3ed321802') + message(35, b'fake-response-id')
+        db.execute('INSERT INTO steps VALUES (0, ?)', (step,))
+        db.execute('INSERT INTO gen_metadata VALUES (1, ?)', (b'\x0a\xff',))
+
+    desktop = AntigravityConnection(pid=1, port=9999, csrf_token='fake')
+    cache, sync = [], {'fake-session': [0]}  # stale marker with no cached usage
+    options = dict(
+        load_cached=lambda: list(cache), save_cached=lambda entries: cache.__setitem__(slice(None), entries),
+        load_sync=lambda: dict(sync), save_sync=sync.update,
+        discover=lambda: [desktop] if desktop_running else [], fetch=lambda _: [],
+        rpc_call=lambda *_: None,  # desktop reports not_found for CLI session
+        parse_usage=ag.parse_usage_response, classify=ag.classify_model,
+        conversation_dirs=[str(directory)],
+    )
+    for _ in range(2):
+        assert ag.load_usage(**options)['gemini'] == {date.fromtimestamp(1791930032): 175}
+        assert sync == {'fake-session': [0]}
+        assert len(cache) == 1
 
 
 @pytest.mark.live_antigravity
