@@ -137,6 +137,9 @@ MODEL_PRICING = {
     # Standard rates, including implicit cache hits (verified 2026-11-16).
     # https://ai.google.dev/gemini-api/docs/pricing#gemini-4-hydrogen
     "gemini-4-hydrogen": {"input": 1.5, "cached": 0.075, "output": 7.5},
+    # Gemini Developer API Standard rates, with implicit caching and thinking billed as output.
+    # https://ai.google.dev/gemini-api/docs/pricing#gemini-4-neon
+    "gemini-4-neon": {"input": 3.0, "cached": 0.15, "output": 15.0},
     "gemini-3-pro": {"input": 2.0, "output": 12.0},
     "gemini-3.1-pro-preview": {"input": 2.0, "output": 12.0},
     # DeepSeek peak/off-peak dual-track pricing (effective 2026-08-16): cost
@@ -375,6 +378,8 @@ def get_pricing(model_id: str, provider_id: str = "") -> Pricing | None:
         return MODEL_PRICING["gemini-4-carbon"].copy()
     if "gemini-4-hydrogen" in model_lower:
         return MODEL_PRICING["gemini-4-hydrogen"].copy()
+    if "gemini-4-neon" in model_lower:
+        return MODEL_PRICING["gemini-4-neon"].copy()
     if "gemini-3.8-flash" in model_lower:
         return MODEL_PRICING["gemini-3.8-flash"].copy()
     if "gemini-3.7-flash" in model_lower:
