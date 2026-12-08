@@ -131,6 +131,7 @@ class TestIngestAntigravityEntries:
         ingest_antigravity_entries(entries)
 
         with patch('auto_usage._discover_antigravity_connections', return_value=[]), \
+             patch('antigravity_usage.scan_conversation_databases', return_value={}), \
              patch('auto_usage._save_antigravity_cache'):
             result = load_antigravity()
         total = sum(result['gemini'].values())
